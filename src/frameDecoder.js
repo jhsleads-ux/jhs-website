@@ -153,27 +153,48 @@ export function createFrameDecoder({
       };
     }
 
-    // 3. Fallback to nearest loaded frame around target (only during initial streaming)
-    for (let offset = 1; offset < totalFrames; offset++) {
-      const before = target - offset;
-      if (before >= 0) {
+    // 3. Directional Fallback: Always search in the direction of travel to prevent rapid forward-backward frame oscillation (jitter/shaking)
+    if (scrollDirection >= 0) {
+      // Forward scroll: prioritize nearest PREVIOUS loaded frame
+      for (let offset = 1; offset <= target; offset++) {
+        const before = target - offset;
         const bImg = decodedBitmaps.get(before) || (images[before]?.naturalWidth > 0 ? images[before] : null);
         if (bImg) {
           lastConfirmedIndex = before;
           return { image: bImg, index: before, isExact: false };
         }
       }
-      const after = target + offset;
-      if (after < totalFrames) {
+      // If none before target, check lastConfirmedIndex before looking ahead
+      const lastKnown = decodedBitmaps.get(lastConfirmedIndex) || (images[lastConfirmedIndex]?.naturalWidth > 0 ? images[lastConfirmedIndex] : null);
+      if (lastKnown) {
+        return { image: lastKnown, index: lastConfirmedIndex, isExact: false };
+      }
+    } else {
+      // Backward scroll: prioritize nearest SUBSEQUENT loaded frame
+      for (let offset = 1; offset < totalFrames - target; offset++) {
+        const after = target + offset;
         const aImg = decodedBitmaps.get(after) || (images[after]?.naturalWidth > 0 ? images[after] : null);
         if (aImg) {
           lastConfirmedIndex = after;
           return { image: aImg, index: after, isExact: false };
         }
       }
+      for (let offset = 1; offset <= target; offset++) {
+        const before = target - offset;
+        const bImg = decodedBitmaps.get(before) || (images[before]?.naturalWidth > 0 ? images[before] : null);
+        if (bImg) {
+          lastConfirmedIndex = before;
+          return { image: bImg, index: before, isExact: false };
+        }
+      }
     }
 
-    // 4. Baseline fallback: frame 0 or fallbackFrame
+    // 4. Baseline fallback: lastConfirmedIndex, frame 0, or fallbackFrame
+    const lastImg = decodedBitmaps.get(lastConfirmedIndex) || (images[lastConfirmedIndex]?.naturalWidth > 0 ? images[lastConfirmedIndex] : null);
+    if (lastImg) {
+      return { image: lastImg, index: lastConfirmedIndex, isExact: false };
+    }
+
     const base0 = decodedBitmaps.get(0) || images[0] || fallbackFrame;
     return {
       image: base0,

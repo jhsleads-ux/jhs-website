@@ -19,6 +19,7 @@ import {
   cancelScrollRefresh,
 } from "./scrollRefresh";
 import { createFrameDecoder } from "./frameDecoder";
+import HTMLFlipBook from "react-pageflip";
 import { blogPosts } from "./blogsData";
 import { submitToGoogleSheets } from "./formService";
 import {
@@ -169,6 +170,7 @@ const IMG = {
   toppers2023: "/images/2023-toppers.jpg",
   toppers2024: "/images/2024-toppers.jpg",
   toppers2025: "/images/2025-toppers.jpg",
+  toppers2026: "/images/2026-Grade-10-Results.jpeg",
   contactPhoneEmail: "/images/contact-phone-email.jpg",
   contactPhone: "/images/contact-phone.jpg",
   contactEmail: "/images/contact-email.jpg",
@@ -266,6 +268,7 @@ const preloadAndDecodeImage = (src) => {
     img.onerror = finish;
     img.src = src;
 
+
     if (img.complete) {
       tryDecode();
     }
@@ -334,6 +337,12 @@ const disclosureDocuments = [
     category: "Safety & Compliance",
     url: "/pdf/water-health-and-sanitation-certificate.pdf",
     code: "HEALTH-SANIT-CERT",
+  },
+  {
+    title: "Bacterial Analysis of Water",
+    category: "Safety & Compliance",
+    url: "/pdf/Bacterial Analysis of water JHS (11-06-2026).pdf",
+    code: "WATER-BACT-2026",
   },
   {
     title: "Annual Academic Calendar",
@@ -732,6 +741,14 @@ export function areHeroFramesLoaded() {
   );
 }
 
+export function areHeroFramesReady() {
+  return Boolean(
+    isFirstFrameReady() &&
+    heroFramesCache &&
+    heroLoadedCount >= Math.min(14, HERO_FRAME_COUNT)
+  );
+}
+
 export function isFirstFrameReady() {
   return !!(
     (heroFramesCache?.[0]?.naturalWidth || heroFramesCache?.[0]?.width) ||
@@ -742,17 +759,22 @@ export function isFirstFrameReady() {
 if (typeof window !== "undefined") {
   window.isFirstFrameReady = isFirstFrameReady;
   window.firstFrameReady = isFirstFrameReady;
+  window.areHeroFramesReady = areHeroFramesReady;
 }
 
 function preloadHeroFrames(onProgress) {
   if (onProgress) heroProgressListeners.add(onProgress);
-  if (areHeroFramesLoaded()) {
+  if (areHeroFramesReady()) {
     onProgress?.(100);
-    return Promise.resolve(heroFramesCache);
+    if (areHeroFramesLoaded()) {
+      return Promise.resolve(heroFramesCache);
+    }
   }
   if (heroFramesPromise) {
-    if (onProgress && heroLoadedCount > 0) {
-      onProgress(Math.round((heroLoadedCount / HERO_FRAME_COUNT) * 100));
+    if (onProgress && heroLoadedCount >= 14) {
+      onProgress(100);
+    } else if (onProgress && heroLoadedCount > 0) {
+      onProgress(Math.min(99, Math.round((heroLoadedCount / 14) * 100)));
     }
     return heroFramesPromise;
   }
@@ -761,7 +783,8 @@ function preloadHeroFrames(onProgress) {
     const frames = heroFramesCache || new Array(HERO_FRAME_COUNT).fill(null);
     heroFramesCache = frames;
     let loadedCount = 0;
-    const CONCURRENCY = 20;
+    const CONCURRENCY = 8;
+    const INITIAL_TARGET = Math.min(14, HERO_FRAME_COUNT);
 
     const loadFrame = (index) =>
       new Promise((res) => {
@@ -815,7 +838,7 @@ function preloadHeroFrames(onProgress) {
             setTimeout(tryLoad, delay);
           };
 
-          timer = setTimeout(retry, 2500);
+          timer = setTimeout(retry, 3000);
           img.onload = onDone;
           img.onerror = retry;
           if (!img.src) img.src = src;
@@ -841,7 +864,9 @@ function preloadHeroFrames(onProgress) {
       }
       loadedCount++;
       heroLoadedCount = loadedCount;
-      const percent = Math.round((loadedCount / HERO_FRAME_COUNT) * 85);
+      const percent = loadedCount < INITIAL_TARGET
+        ? Math.round((loadedCount / INITIAL_TARGET) * 95)
+        : 100;
       if (percent !== lastReportedPercent) {
         lastReportedPercent = percent;
         heroProgressListeners.forEach((fn) => {
@@ -861,9 +886,27 @@ function preloadHeroFrames(onProgress) {
       markLoaded(1, firstImg || eagerHeroFirstFrame);
       window.dispatchEvent(new CustomEvent("hero-first-frame-ready", { detail: { img: firstImg || eagerHeroFirstFrame } }));
 
-      // 2. Load all remaining frames with concurrency
+      // 2. Pre-fetch initial buffer (frames 2 to 14) with high priority
+      const initialLoads = [];
+      for (let i = 2; i <= INITIAL_TARGET; i++) {
+        initialLoads.push(loadFrame(i).then((img) => markLoaded(i, img)));
+      }
+      await Promise.all(initialLoads);
+
+      // Pre-warm initial batch into decoder
+      heroDecoder.setImages(frames);
+      await heroDecoder.preloadInitialBatch(INITIAL_TARGET);
+      heroDecoder.updatePlayhead(0);
+      window.dispatchEvent(new CustomEvent("hero-batch-ready"));
+
+      // Signal 100% completion to GlobalLoader
+      heroProgressListeners.forEach((fn) => {
+        try { fn(100); } catch { }
+      });
+
+      // 3. Silently stream remaining frames in the background with healthy concurrency
       const remaining = [];
-      for (let i = 2; i <= HERO_FRAME_COUNT; i++) {
+      for (let i = INITIAL_TARGET + 1; i <= HERO_FRAME_COUNT; i++) {
         remaining.push(i);
       }
 
@@ -904,22 +947,9 @@ function preloadHeroFrames(onProgress) {
       }
 
       heroDecoder.setImages(frames);
-      await heroDecoder.preloadInitialBatch(16, (decodedSoFar, limit) => {
-        const decodePercent = 85 + Math.round((decodedSoFar / limit) * 15);
-        if (decodePercent !== lastReportedPercent) {
-          lastReportedPercent = decodePercent;
-          heroProgressListeners.forEach((fn) => {
-            try { fn(decodePercent); } catch { }
-          });
-        }
-      });
       heroLoadedCount = HERO_FRAME_COUNT;
       heroFramesCache = frames;
       heroDecoder.updatePlayhead(0);
-      heroProgressListeners.forEach((fn) => {
-        try { fn(100); } catch { }
-      });
-      heroProgressListeners.clear();
       window.dispatchEvent(new CustomEvent("hero-all-frames-ready", { detail: { frames } }));
       resolve(frames);
     })();
@@ -960,15 +990,27 @@ export function areContactFramesLoaded() {
   );
 }
 
+export function areContactFramesReady() {
+  return Boolean(
+    (contactFramesCache?.[0]?.naturalWidth || contactFramesCache?.[0]?.width || eagerContactFirstFrame?.complete) &&
+    contactFramesCache &&
+    contactLoadedCount >= Math.min(14, CONTACT_FRAME_COUNT)
+  );
+}
+
 function preloadContactFrames(onProgress) {
   if (onProgress) contactProgressListeners.add(onProgress);
-  if (areContactFramesLoaded()) {
+  if (areContactFramesReady()) {
     onProgress?.(100);
-    return Promise.resolve(contactFramesCache);
+    if (areContactFramesLoaded()) {
+      return Promise.resolve(contactFramesCache);
+    }
   }
   if (contactFramesPromise) {
-    if (onProgress && contactLoadedCount > 0) {
-      onProgress(Math.round((contactLoadedCount / CONTACT_FRAME_COUNT) * 100));
+    if (onProgress && contactLoadedCount >= 14) {
+      onProgress(100);
+    } else if (onProgress && contactLoadedCount > 0) {
+      onProgress(Math.min(99, Math.round((contactLoadedCount / 14) * 100)));
     }
     return contactFramesPromise;
   }
@@ -977,7 +1019,8 @@ function preloadContactFrames(onProgress) {
     const frames = contactFramesCache || new Array(CONTACT_FRAME_COUNT).fill(null);
     contactFramesCache = frames;
     let loadedCount = 0;
-    const CONCURRENCY = 20;
+    const CONCURRENCY = 8;
+    const INITIAL_TARGET = Math.min(14, CONTACT_FRAME_COUNT);
 
     const loadFrame = (index) =>
       new Promise((res) => {
@@ -1031,7 +1074,7 @@ function preloadContactFrames(onProgress) {
             setTimeout(tryLoad, delay);
           };
 
-          timer = setTimeout(retry, 2500);
+          timer = setTimeout(retry, 3000);
           img.onload = onDone;
           img.onerror = retry;
           if (!img.src) img.src = src;
@@ -1057,7 +1100,9 @@ function preloadContactFrames(onProgress) {
       }
       loadedCount++;
       contactLoadedCount = loadedCount;
-      const percent = Math.round((loadedCount / CONTACT_FRAME_COUNT) * 85);
+      const percent = loadedCount < INITIAL_TARGET
+        ? Math.round((loadedCount / INITIAL_TARGET) * 95)
+        : 100;
       if (percent !== lastReportedPercent) {
         lastReportedPercent = percent;
         contactProgressListeners.forEach((fn) => {
@@ -1075,8 +1120,24 @@ function preloadContactFrames(onProgress) {
       const firstImg = await loadFrame(1);
       markLoaded(1, firstImg || eagerContactFirstFrame);
 
+      // Pre-fetch initial buffer with high priority
+      const initialLoads = [];
+      for (let i = 2; i <= INITIAL_TARGET; i++) {
+        initialLoads.push(loadFrame(i).then((img) => markLoaded(i, img)));
+      }
+      await Promise.all(initialLoads);
+
+      contactDecoder.setImages(frames);
+      await contactDecoder.preloadInitialBatch(INITIAL_TARGET);
+      contactDecoder.updatePlayhead(0);
+      window.dispatchEvent(new CustomEvent("contact-batch-ready"));
+
+      contactProgressListeners.forEach((fn) => {
+        try { fn(100); } catch { }
+      });
+
       const remaining = [];
-      for (let i = 2; i <= CONTACT_FRAME_COUNT; i++) {
+      for (let i = INITIAL_TARGET + 1; i <= CONTACT_FRAME_COUNT; i++) {
         remaining.push(i);
       }
 
@@ -1116,22 +1177,9 @@ function preloadContactFrames(onProgress) {
       }
 
       contactDecoder.setImages(frames);
-      await contactDecoder.preloadInitialBatch(14, (decodedSoFar, limit) => {
-        const decodePercent = 85 + Math.round((decodedSoFar / limit) * 15);
-        if (decodePercent !== lastReportedPercent) {
-          lastReportedPercent = decodePercent;
-          contactProgressListeners.forEach((fn) => {
-            try { fn(decodePercent); } catch { }
-          });
-        }
-      });
       contactLoadedCount = CONTACT_FRAME_COUNT;
       contactFramesCache = frames;
       contactDecoder.updatePlayhead(0);
-      contactProgressListeners.forEach((fn) => {
-        try { fn(100); } catch { }
-      });
-      contactProgressListeners.clear();
       window.dispatchEvent(new CustomEvent("contact-all-frames-ready", { detail: { frames } }));
       resolve(frames);
     })();
@@ -1172,15 +1220,146 @@ export function areSportsFramesLoaded() {
   );
 }
 
+export function areSportsFramesReady() {
+  return Boolean(
+    (sportsFramesCache?.[0]?.naturalWidth || sportsFramesCache?.[0]?.width || eagerSportsFirstFrame?.complete) &&
+    sportsFramesCache &&
+    sportsLoadedCount >= Math.min(14, SPORTS_FRAME_COUNT)
+  );
+}
+
+const EVENTS_FRAME_COUNT = 840;
+const EVENTS_FIRST_FRAME = "/events-frames/frame-0001.webp";
+let eventsFramesCache = null;
+let eventsFramesPromise = null;
+const eventsProgressListeners = new Set();
+let eventsLoadedCount = 0;
+
+let eagerEventsFirstFrame = null;
+if (typeof window !== "undefined") {
+  eagerEventsFirstFrame = new Image();
+  eagerEventsFirstFrame.src = EVENTS_FIRST_FRAME;
+}
+
+export const eventsDecoder = createFrameDecoder({
+  totalFrames: EVENTS_FRAME_COUNT,
+  windowAhead: 14,
+  windowBehind: 6,
+  maxDecodedBudget: 28,
+});
+if (eagerEventsFirstFrame) {
+  eventsDecoder.setFallback(eagerEventsFirstFrame);
+  eventsDecoder.setFrame(0, eagerEventsFirstFrame);
+}
+
+export function areEventsFramesLoaded() {
+  return Boolean(
+    eventsFramesCache &&
+    eventsFramesCache.length === EVENTS_FRAME_COUNT &&
+    eventsLoadedCount >= EVENTS_FRAME_COUNT
+  );
+}
+
+export function areEventsFramesReady() {
+  return Boolean(
+    (eventsFramesCache?.[0]?.naturalWidth || eventsFramesCache?.[0]?.width || eagerEventsFirstFrame?.complete) &&
+    eventsFramesCache &&
+    eventsLoadedCount >= Math.min(14, EVENTS_FRAME_COUNT)
+  );
+}
+
+function preloadEventsFrames(onProgress) {
+  if (onProgress) eventsProgressListeners.add(onProgress);
+  if (areEventsFramesReady()) {
+    onProgress?.(100);
+    if (areEventsFramesLoaded()) {
+      return Promise.resolve(eventsFramesCache);
+    }
+  }
+  if (eventsFramesPromise) {
+    if (onProgress && eventsLoadedCount >= 14) {
+      onProgress(100);
+    } else if (onProgress && eventsLoadedCount > 0) {
+      onProgress(Math.min(99, Math.round((eventsLoadedCount / 14) * 100)));
+    }
+    return eventsFramesPromise;
+  }
+
+  eventsFramesPromise = new Promise((resolve) => {
+    const frames = eventsFramesCache || new Array(EVENTS_FRAME_COUNT).fill(null);
+    eventsFramesCache = frames;
+    let loadedCount = 0;
+    const CONCURRENCY = 16;
+    const INITIAL_TARGET = Math.min(14, EVENTS_FRAME_COUNT);
+
+    const loadFrame = (index) =>
+      new Promise((res) => {
+        if (index === 1 && eagerEventsFirstFrame?.complete && (eagerEventsFirstFrame.naturalWidth > 0 || eagerEventsFirstFrame.width > 0)) {
+          res(eagerEventsFirstFrame);
+          return;
+        }
+        if (frames[index - 1] && (frames[index - 1].naturalWidth > 0 || frames[index - 1].width > 0)) {
+          res(frames[index - 1]);
+          return;
+        }
+        const src = `/events-frames/frame-${String(index).padStart(4, "0")}.webp`;
+        const img = index === 1 && eagerEventsFirstFrame ? eagerEventsFirstFrame : new Image();
+        img.decoding = "async";
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          frames[index - 1] = img;
+          eventsDecoder.setFrame(index - 1, img);
+          loadedCount++;
+          eventsLoadedCount = loadedCount;
+          const pct = loadedCount >= INITIAL_TARGET ? 100 : Math.min(99, Math.round((loadedCount / INITIAL_TARGET) * 100));
+          eventsProgressListeners.forEach((cb) => cb(pct));
+          res(img);
+        };
+        const onImgReady = () => {
+          if (typeof img.decode === "function") {
+            img.decode().then(finish).catch(finish);
+          } else {
+            finish();
+          }
+        };
+        img.onload = onImgReady;
+        img.onerror = finish;
+        img.src = src;
+        if (img.complete) onImgReady();
+        setTimeout(finish, 4000);
+      });
+
+    let nextIdx = 1;
+    const worker = async () => {
+      while (nextIdx <= EVENTS_FRAME_COUNT) {
+        const idx = nextIdx++;
+        await loadFrame(idx);
+      }
+    };
+    Promise.all(Array.from({ length: CONCURRENCY }, () => worker())).then(() => {
+      console.debug("[preloadEventsFrames] loaded:", frames.filter(Boolean).length, "/", EVENTS_FRAME_COUNT);
+      resolve(frames);
+    });
+  });
+
+  return eventsFramesPromise;
+}
+
 function preloadSportsFrames(onProgress) {
   if (onProgress) sportsProgressListeners.add(onProgress);
-  if (areSportsFramesLoaded()) {
+  if (areSportsFramesReady()) {
     onProgress?.(100);
-    return Promise.resolve(sportsFramesCache);
+    if (areSportsFramesLoaded()) {
+      return Promise.resolve(sportsFramesCache);
+    }
   }
   if (sportsFramesPromise) {
-    if (onProgress && sportsLoadedCount > 0) {
-      onProgress(Math.round((sportsLoadedCount / SPORTS_FRAME_COUNT) * 100));
+    if (onProgress && sportsLoadedCount >= 14) {
+      onProgress(100);
+    } else if (onProgress && sportsLoadedCount > 0) {
+      onProgress(Math.min(99, Math.round((sportsLoadedCount / 14) * 100)));
     }
     return sportsFramesPromise;
   }
@@ -1189,7 +1368,8 @@ function preloadSportsFrames(onProgress) {
     const frames = sportsFramesCache || new Array(SPORTS_FRAME_COUNT).fill(null);
     sportsFramesCache = frames;
     let loadedCount = 0;
-    const CONCURRENCY = 20;
+    const CONCURRENCY = 8;
+    const INITIAL_TARGET = Math.min(14, SPORTS_FRAME_COUNT);
 
     const loadFrame = (index) =>
       new Promise((res) => {
@@ -1243,7 +1423,7 @@ function preloadSportsFrames(onProgress) {
             setTimeout(tryLoad, delay);
           };
 
-          timer = setTimeout(retry, 2500);
+          timer = setTimeout(retry, 3000);
           img.onload = onDone;
           img.onerror = retry;
           if (!img.src) img.src = src;
@@ -1269,7 +1449,9 @@ function preloadSportsFrames(onProgress) {
       }
       loadedCount++;
       sportsLoadedCount = loadedCount;
-      const percent = Math.round((loadedCount / SPORTS_FRAME_COUNT) * 85);
+      const percent = loadedCount < INITIAL_TARGET
+        ? Math.round((loadedCount / INITIAL_TARGET) * 95)
+        : 100;
       if (percent !== lastReportedPercent) {
         lastReportedPercent = percent;
         sportsProgressListeners.forEach((fn) => {
@@ -1287,8 +1469,24 @@ function preloadSportsFrames(onProgress) {
       const firstImg = await loadFrame(1);
       markLoaded(1, firstImg || eagerSportsFirstFrame);
 
+      // Pre-fetch initial buffer with high priority
+      const initialLoads = [];
+      for (let i = 2; i <= INITIAL_TARGET; i++) {
+        initialLoads.push(loadFrame(i).then((img) => markLoaded(i, img)));
+      }
+      await Promise.all(initialLoads);
+
+      sportsDecoder.setImages(frames);
+      await sportsDecoder.preloadInitialBatch(INITIAL_TARGET);
+      sportsDecoder.updatePlayhead(0);
+      window.dispatchEvent(new CustomEvent("sports-batch-ready"));
+
+      sportsProgressListeners.forEach((fn) => {
+        try { fn(100); } catch { }
+      });
+
       const remaining = [];
-      for (let i = 2; i <= SPORTS_FRAME_COUNT; i++) {
+      for (let i = INITIAL_TARGET + 1; i <= SPORTS_FRAME_COUNT; i++) {
         remaining.push(i);
       }
 
@@ -1328,22 +1526,9 @@ function preloadSportsFrames(onProgress) {
       }
 
       sportsDecoder.setImages(frames);
-      await sportsDecoder.preloadInitialBatch(14, (decodedSoFar, limit) => {
-        const decodePercent = 85 + Math.round((decodedSoFar / limit) * 15);
-        if (decodePercent !== lastReportedPercent) {
-          lastReportedPercent = decodePercent;
-          sportsProgressListeners.forEach((fn) => {
-            try { fn(decodePercent); } catch { }
-          });
-        }
-      });
       sportsLoadedCount = SPORTS_FRAME_COUNT;
       sportsFramesCache = frames;
       sportsDecoder.updatePlayhead(0);
-      sportsProgressListeners.forEach((fn) => {
-        try { fn(100); } catch { }
-      });
-      sportsProgressListeners.clear();
       window.dispatchEvent(new CustomEvent("sports-all-frames-ready", { detail: { frames } }));
       resolve(frames);
     })();
@@ -1426,6 +1611,8 @@ function GlobalLoader() {
     // Ensure Home loads immediately, keep scrolling active, and signal ready.
     if (!isFirstLoadRef.current && isHomePage) {
       setLoading(false);
+      requestScrollRefresh();
+      setTimeout(() => requestScrollRefresh(), 120);
       document.body.style.overflow = "";
       document.documentElement.style.overflow = "";
       if (window.__lenis) {
@@ -1441,7 +1628,8 @@ function GlobalLoader() {
     setProgress(1);
     const isContactPage = cleanPath.includes("contact-us");
     const isSportsPage = cleanPath.includes("photos-videos");
-    const hasFrameSequence = isHomePage || isContactPage || isSportsPage;
+    const isEventsPage = cleanPath.includes("events-calendar");
+    const hasFrameSequence = isHomePage || isContactPage || isSportsPage || isEventsPage;
 
     let assetsDone = false;
     let framesDone = !hasFrameSequence;
@@ -1462,28 +1650,52 @@ function GlobalLoader() {
 
     const updateCombinedTarget = () => {
       if (cancelled) return;
+      const domBase = document.readyState !== "loading" ? 15 : 5;
+      const windowBonus = document.readyState === "complete" ? 5 : 0;
       const real = hasFrameSequence
-        ? Math.round(assetsProg * 0.3 + framesProg * 0.7)
-        : assetsProg;
-      targetVal = Math.max(targetVal, Math.min(isAllDone ? 100 : 99, real));
+        ? domBase + Math.round(assetsProg * 0.35 + framesProg * 0.45) + windowBonus
+        : domBase + Math.round(assetsProg * 0.8) + windowBonus;
+      targetVal = Math.max(targetVal, Math.min(isAllDone && document.readyState === "complete" ? 100 : 99, real));
+      if (isAllDone) {
+        console.debug("[GlobalLoader] readiness:", {
+          domBase,
+          assetsProg,
+          framesProg,
+          windowBonus,
+          isAllDone,
+          pendingImages: Array.from(document.querySelectorAll("img")).filter((i) => !i.complete).length,
+        });
+      }
     };
 
     const finishLoading = () => {
       if (cancelled) return;
-      if (isHomePage && !areHeroFramesLoaded()) {
+      if (document.readyState !== "complete") {
+        window.addEventListener("load", () => {
+          if (!cancelled) finishLoading();
+        }, { once: true });
+        return;
+      }
+      if (isHomePage && !areHeroFramesReady()) {
         preloadHeroFrames().then(() => {
           if (!cancelled) finishLoading();
         });
         return;
       }
-      if (isContactPage && !areContactFramesLoaded()) {
+      if (isContactPage && !areContactFramesReady()) {
         preloadContactFrames().then(() => {
           if (!cancelled) finishLoading();
         });
         return;
       }
-      if (isSportsPage && !areSportsFramesLoaded()) {
+      if (isSportsPage && !areSportsFramesReady()) {
         preloadSportsFrames().then(() => {
+          if (!cancelled) finishLoading();
+        });
+        return;
+      }
+      if (location.pathname === "/news/events-calendar" && !areEventsFramesReady()) {
+        preloadEventsFrames().then(() => {
           if (!cancelled) finishLoading();
         });
         return;
@@ -1491,6 +1703,8 @@ function GlobalLoader() {
       hasCompletedInitialLoad = true;
       isFirstLoadRef.current = false;
       setLoading(false);
+      requestScrollRefresh();
+      setTimeout(() => requestScrollRefresh(), 120);
       document.body.style.overflow = "";
       document.documentElement.style.overflow = "";
       if (window.__lenis) {
@@ -1504,9 +1718,9 @@ function GlobalLoader() {
 
     const checkAllDone = () => {
       if (cancelled || isAllDone) return;
-      if (isHomePage && !areHeroFramesLoaded()) return;
-      if (isContactPage && !areContactFramesLoaded()) return;
-      if (isSportsPage && !areSportsFramesLoaded()) return;
+      if (isHomePage && !areHeroFramesReady()) return;
+      if (isContactPage && !areContactFramesReady()) return;
+      if (isSportsPage && !areSportsFramesReady()) return;
       if (assetsDone && framesDone && (windowLoaded || document.readyState === "complete" || document.readyState === "interactive") && (firstFramePainted || firstFrameReady)) {
         isAllDone = true;
         targetVal = 100;
@@ -1519,22 +1733,20 @@ function GlobalLoader() {
     const tick = () => {
       if (cancelled) return;
 
-      if (isAllDone) {
+      const pageComplete = document.readyState === "complete";
+      const readyFor100 = isAllDone && pageComplete;
+
+      if (readyFor100) {
         targetVal = 100;
-        displayVal = 100;
       }
 
       const diff = targetVal - displayVal;
       if (diff > 0.05) {
-        const step = isAllDone
-          ? 100
-          : Math.max(1.2, Math.min(4.5, diff * 0.28));
-        displayVal = Math.min(targetVal, displayVal + step);
-      } else if (!isAllDone && displayVal < 94) {
-        displayVal = Math.min(94, displayVal + 0.25);
+        const step = Math.min(2.2, Math.max(0.5, diff * 0.14));
+        displayVal = Math.min(readyFor100 ? targetVal : 99, displayVal + step);
       }
 
-      const intVal = Math.min(100, Math.floor(displayVal));
+      const intVal = Math.min(readyFor100 ? 100 : 99, Math.floor(displayVal));
 
       // Direct high-performance DOM update for 60/120fps fluidity
       if (lineRef.current) {
@@ -1550,15 +1762,19 @@ function GlobalLoader() {
       }
 
       if (isAllDone && displayVal >= 99.0) {
-        if (isHomePage && !areHeroFramesLoaded()) {
+        if (isHomePage && !areHeroFramesReady()) {
           rafId = requestAnimationFrame(tick);
           return;
         }
-        if (isContactPage && !areContactFramesLoaded()) {
+        if (isContactPage && !areContactFramesReady()) {
           rafId = requestAnimationFrame(tick);
           return;
         }
-        if (isSportsPage && !areSportsFramesLoaded()) {
+        if (isSportsPage && !areSportsFramesReady()) {
+          rafId = requestAnimationFrame(tick);
+          return;
+        }
+        if (isEventsPage && !areEventsFramesReady()) {
           rafId = requestAnimationFrame(tick);
           return;
         }
@@ -1642,8 +1858,11 @@ function GlobalLoader() {
           })
         );
 
-        // Also ensure priority DOM image elements complete
-        const domPromises = priorityImages.map((img) => {
+        // Also ensure priority DOM image elements and any pending <img> elements complete
+        const allDomImgs = Array.from(document.querySelectorAll("img"));
+        const pendingDomImgs = allDomImgs.filter((img) => !img.complete);
+        const imgsToWait = Array.from(new Set([...priorityImages, ...pendingDomImgs]));
+        const domPromises = imgsToWait.map((img) => {
           return new Promise((resolve) => {
             if (img.complete) {
               resolve();
@@ -1709,7 +1928,7 @@ function GlobalLoader() {
 
     // 2. Preload frames with real continuous progress
     if (isHomePage) {
-      if (areHeroFramesLoaded()) {
+      if (areHeroFramesReady()) {
         framesDone = true;
         framesProg = 100;
         firstFramePainted = true;
@@ -1719,7 +1938,13 @@ function GlobalLoader() {
       } else {
         preloadHeroFrames((percent) => {
           framesProg = percent;
+          if (percent >= 100) {
+            framesDone = true;
+            firstFramePainted = true;
+            firstFrameReady = true;
+          }
           updateCombinedTarget();
+          checkAllDone();
         })
           .then(() => {
             if (!cancelled) {
@@ -1739,7 +1964,7 @@ function GlobalLoader() {
           });
       }
     } else if (isContactPage) {
-      if (areContactFramesLoaded()) {
+      if (areContactFramesReady()) {
         framesDone = true;
         framesProg = 100;
         updateCombinedTarget();
@@ -1747,7 +1972,9 @@ function GlobalLoader() {
       } else {
         preloadContactFrames((percent) => {
           framesProg = percent;
+          if (percent >= 100) framesDone = true;
           updateCombinedTarget();
+          checkAllDone();
         })
           .then(() => {
             if (!cancelled) {
@@ -1765,7 +1992,7 @@ function GlobalLoader() {
           });
       }
     } else if (isSportsPage) {
-      if (areSportsFramesLoaded()) {
+      if (areSportsFramesReady()) {
         framesDone = true;
         framesProg = 100;
         updateCombinedTarget();
@@ -1773,7 +2000,37 @@ function GlobalLoader() {
       } else {
         preloadSportsFrames((percent) => {
           framesProg = percent;
+          if (percent >= 100) framesDone = true;
           updateCombinedTarget();
+          checkAllDone();
+        })
+          .then(() => {
+            if (!cancelled) {
+              framesDone = true;
+              framesProg = 100;
+              updateCombinedTarget();
+              checkAllDone();
+            }
+          })
+          .catch(() => {
+            if (!cancelled) {
+              framesDone = true;
+              checkAllDone();
+            }
+          });
+      }
+    } else if (location.pathname === "/news/events-calendar") {
+      if (areEventsFramesReady()) {
+        framesDone = true;
+        framesProg = 100;
+        updateCombinedTarget();
+        checkAllDone();
+      } else {
+        preloadEventsFrames((percent) => {
+          framesProg = percent;
+          if (percent >= 100) framesDone = true;
+          updateCombinedTarget();
+          checkAllDone();
         })
           .then(() => {
             if (!cancelled) {
@@ -2643,7 +2900,7 @@ function Hero() {
   const canvasRef = useRef(null);
   const framesRef = useRef(heroFramesCache || new Array(HERO_FRAME_COUNT).fill(null));
   const currentFrameRef = useRef(0);
-  const [isLoaded, setIsLoaded] = useState(() => areHeroFramesLoaded());
+  const [isLoaded, setIsLoaded] = useState(() => areHeroFramesReady());
   const [firstFrameReady, setFirstFrameReady] = useState(
     !!(heroFramesCache?.[0]?.naturalWidth || heroFramesCache?.[0]?.width || (eagerHeroFirstFrame?.complete && (eagerHeroFirstFrame?.naturalWidth || eagerHeroFirstFrame?.width)))
   );
@@ -2678,13 +2935,13 @@ function Hero() {
   const updateCanvasDimensions = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const width = canvas.clientWidth || window.innerWidth;
-    const height = canvas.clientHeight || window.innerHeight;
+    const width = Math.round(canvas.clientWidth || window.innerWidth);
+    const height = Math.round(canvas.clientHeight || window.innerHeight);
     if (!width || !height) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     if (
-      canvasDimsRef.current.width !== width ||
-      canvasDimsRef.current.height !== height ||
+      Math.abs(canvasDimsRef.current.width - width) > 1 ||
+      Math.abs(canvasDimsRef.current.height - height) > 1 ||
       canvasDimsRef.current.dpr !== dpr
     ) {
       canvas.width = Math.round(width * dpr);
@@ -2718,6 +2975,14 @@ function Hero() {
       updateCanvasDimensions();
     }
     const { dx, dy, dw, dh } = drawRectRef.current;
+    if (lastDrawnFrameRef.current === -1) {
+      console.debug("[ScrollFrameHero] draw:", variant, {
+        cw: canvas.width,
+        ch: canvas.height,
+        dw,
+        dh,
+      });
+    }
     context.drawImage(img, dx, dy, dw, dh);
     return true;
   }, [getCanvasContext, updateCanvasDimensions]);
@@ -2725,11 +2990,10 @@ function Hero() {
   useEffect(() => {
     let cancelled = false;
 
-    if (areHeroFramesLoaded()) {
+    if (areHeroFramesReady()) {
       setIsLoaded(true);
       setFirstFrameReady(true);
       if (heroFramesCache) framesRef.current = heroFramesCache;
-      return;
     }
 
     const onProgress = (e) => {
@@ -2737,11 +3001,9 @@ function Hero() {
         if (heroFramesCache && framesRef.current !== heroFramesCache) {
           framesRef.current = heroFramesCache;
         }
-        if (
-          e.detail.frameIndex !== undefined &&
-          Math.abs(e.detail.frameIndex - currentFrameRef.current) <= 4
-        ) {
-          const activeImg = framesRef.current[currentFrameRef.current] || heroFramesCache?.[currentFrameRef.current] || e.detail.img;
+        if (e.detail.frameIndex === currentFrameRef.current) {
+          const confirmed = heroDecoder.getConfirmedFrame(currentFrameRef.current);
+          const activeImg = confirmed?.image || framesRef.current[currentFrameRef.current];
           if (activeImg) {
             paintFrameToCanvas(activeImg);
           }
@@ -3472,12 +3734,13 @@ function PageHero({ kicker, title, desc, image = IMG.hero, children }) {
 
 function ScrollFrameHero({ variant = "contact" }) {
   const isContact = variant === "contact";
-  const frameCount = isContact ? CONTACT_FRAME_COUNT : SPORTS_FRAME_COUNT;
-  const firstFrameSrc = isContact ? CONTACT_FIRST_FRAME : SPORTS_FIRST_FRAME;
-  const preloader = isContact ? preloadContactFrames : preloadSportsFrames;
-  const checker = isContact ? areContactFramesLoaded : areSportsFramesLoaded;
-  const initialCache = isContact ? contactFramesCache : sportsFramesCache;
-  const decoder = isContact ? contactDecoder : sportsDecoder;
+  const isEvents = variant === "events";
+  const frameCount = isContact ? CONTACT_FRAME_COUNT : isEvents ? EVENTS_FRAME_COUNT : SPORTS_FRAME_COUNT;
+  const firstFrameSrc = isContact ? CONTACT_FIRST_FRAME : isEvents ? EVENTS_FIRST_FRAME : SPORTS_FIRST_FRAME;
+  const preloader = isContact ? preloadContactFrames : isEvents ? preloadEventsFrames : preloadSportsFrames;
+  const checker = isContact ? areContactFramesReady : isEvents ? areEventsFramesReady : areSportsFramesReady;
+  const initialCache = isContact ? contactFramesCache : isEvents ? eventsFramesCache : sportsFramesCache;
+  const decoder = isContact ? contactDecoder : isEvents ? eventsDecoder : sportsDecoder;
 
   const sectionRef = useRef(null);
   const canvasRef = useRef(null);
@@ -3499,12 +3762,12 @@ function ScrollFrameHero({ variant = "contact" }) {
   const contextRef = useRef(null);
 
   const syncFrames = useCallback(() => {
-    const cache = isContact ? contactFramesCache : sportsFramesCache;
+    const cache = isContact ? contactFramesCache : isEvents ? eventsFramesCache : sportsFramesCache;
     if (cache) {
       framesRef.current = cache;
       decoder.setImages(cache);
     }
-  }, [isContact, decoder]);
+  }, [isContact, isEvents, decoder]);
 
   const getCanvasContext = useCallback(() => {
     if (contextRef.current) return contextRef.current;
@@ -3521,13 +3784,13 @@ function ScrollFrameHero({ variant = "contact" }) {
   const updateCanvasDimensions = useCallback(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const width = canvas.clientWidth || window.innerWidth;
-    const height = canvas.clientHeight || window.innerHeight;
+    const width = Math.round(canvas.clientWidth || window.innerWidth);
+    const height = Math.round(canvas.clientHeight || window.innerHeight);
     if (!width || !height) return;
     const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
     if (
-      canvasDimsRef.current.width !== width ||
-      canvasDimsRef.current.height !== height ||
+      Math.abs(canvasDimsRef.current.width - width) > 1 ||
+      Math.abs(canvasDimsRef.current.height - height) > 1 ||
       canvasDimsRef.current.dpr !== dpr
     ) {
       canvas.width = Math.round(width * dpr);
@@ -3560,6 +3823,14 @@ function ScrollFrameHero({ variant = "contact" }) {
       updateCanvasDimensions();
     }
     const { dx, dy, dw, dh } = drawRectRef.current;
+    if (lastDrawnFrameRef.current === -1) {
+      console.debug("[ScrollFrameHero] draw:", variant, {
+        cw: canvas.width,
+        ch: canvas.height,
+        dw,
+        dh,
+      });
+    }
     context.drawImage(img, dx, dy, dw, dh);
     return true;
   }, [getCanvasContext, updateCanvasDimensions]);
@@ -3583,23 +3854,41 @@ function ScrollFrameHero({ variant = "contact" }) {
         desc: "Walk our classrooms, sports complexes, and innovation laboratories.",
       },
     ]
-    : [
-      {
-        badge: "ATHLETIC EXCELLENCE",
-        title: "World-Class Sporting Grounds.",
-        desc: "Expansive cricket pitches, synthetic basketball arenas, and track & field grounds.",
-      },
-      {
-        badge: "DISCIPLINE & PLAY",
-        title: "Character Forged in Play.",
-        desc: "Professional coaching cultivating physical endurance, tactical mindset, and sportsmanship.",
-      },
-      {
-        badge: "MEMORIES OF VICTORY",
-        title: "Every Game Teaches Character.",
-        desc: "District championships, annual athletic meets, and lifelong memories of growth.",
-      },
-    ];
+    : isEvents
+      ? [
+        {
+          badge: "ANNUAL DAY",
+          title: "A Stage for Every Talent.",
+          desc: "Music, dance, theatre, and student-led showcases celebrating creativity and confidence.",
+        },
+        {
+          badge: "CULTURAL FESTS",
+          title: "Traditions, Joy & Unity.",
+          desc: "National celebrations, festivals, and inter-house competitions across the academic year.",
+        },
+        {
+          badge: "ACADEMIC MILESTONES",
+          title: "Moments That Shape Futures.",
+          desc: "Science exhibitions, investiture ceremonies, and annual awards honouring excellence.",
+        },
+      ]
+      : [
+        {
+          badge: "ATHLETIC EXCELLENCE",
+          title: "World-Class Sporting Grounds.",
+          desc: "Expansive cricket pitches, synthetic basketball arenas, and track & field grounds.",
+        },
+        {
+          badge: "DISCIPLINE & PLAY",
+          title: "Character Forged in Play.",
+          desc: "Professional coaching cultivating physical endurance, tactical mindset, and sportsmanship.",
+        },
+        {
+          badge: "MEMORIES OF VICTORY",
+          title: "Every Game Teaches Character.",
+          desc: "District championships, annual athletic meets, and lifelong memories of growth.",
+        },
+      ];
 
   // Preload frames in background and monitor progress
   useEffect(() => {
@@ -3822,7 +4111,11 @@ function ScrollFrameHero({ variant = "contact" }) {
   }, [variant, frameCount, isContact, paintFrameToCanvas, updateCanvasDimensions, syncFrames]);
 
   return (
-    <section ref={sectionRef} className={`hero-scroll subpage-frame-hero ${isContact ? "contact-hero" : "sports-hero"}`}>
+    <section
+      ref={sectionRef}
+      className={`hero-scroll subpage-frame-hero ${isContact ? "contact-hero" : isEvents ? "events-hero" : "sports-hero"}`}
+      style={isEvents ? { height: "1200vh" } : undefined}
+    >
       <div
         className="hero-scroll-pin"
         style={{
@@ -3843,11 +4136,11 @@ function ScrollFrameHero({ variant = "contact" }) {
             <span className="phi-dot" />
             <span className="phi-text">JAIN HERITAGE SCHOOL • BELAGAVI</span>
             <span className="phi-badge">
-              {isContact ? "DIRECT DIRECTORY" : "ATHLETICS ARENAS"}
+              {isContact ? "DIRECT DIRECTORY" : isEvents ? "EVENTS CALENDAR" : "ATHLETICS ARENAS"}
             </span>
           </div>
           <p className="eyebrow yellow">
-            {isContact ? "CONNECT WITH JAIN HERITAGE SCHOOL" : "CAMPUS & SPORTS GALLERIES"}
+            {isContact ? "CONNECT WITH JAIN HERITAGE SCHOOL" : isEvents ? "ANNUAL CELEBRATIONS & MILESTONES" : "CAMPUS & SPORTS GALLERIES"}
           </p>
           <h1 className="subpage-frame-hero-title">
             {isContact ? (
@@ -3855,6 +4148,12 @@ function ScrollFrameHero({ variant = "contact" }) {
                 Every Journey Begins
                 <br />
                 With a <span className="hero-changing-word">Conversation.</span>
+              </>
+            ) : isEvents ? (
+              <>
+                Moments That Unite
+                <br />
+                Our <span className="hero-changing-word">Campus.</span>
               </>
             ) : (
               <>
@@ -3867,7 +4166,9 @@ function ScrollFrameHero({ variant = "contact" }) {
           <p className="subpage-hero-lead">
             {isContact
               ? "Tour our Belagavi campus, meet our educators, and explore our CBSE academic community."
-              : "Discover the vibrant sporting arenas, creative showcases, and community milestones of JHS Belagavi."}
+              : isEvents
+                ? "From Annual Day and national celebrations to cultural fests and academic milestones across the year."
+                : "Discover the vibrant sporting arenas, creative showcases, and community milestones of JHS Belagavi."}
           </p>
           <div className="subpage-hero-actions">
             {isContact ? (
@@ -3883,7 +4184,7 @@ function ScrollFrameHero({ variant = "contact" }) {
                   Schedule a Visit <ArrowRight size={16} />
                 </button>
               </>
-            ) : (
+            ) : isEvents ? null : (
               <a href="#gallery-view" className="pill light">
                 View Photos &amp; Videos <ArrowDownRight size={18} />
               </a>
@@ -3918,7 +4219,11 @@ function ScrollFrameHero({ variant = "contact" }) {
         </div>
 
         <div className="hero-meta">
-          {isContact ? "JHS BELAGAVI · 15.8497° N, 74.4977° E" : "JHS BELAGAVI · ATHLETICS & ARENAS"}
+          {isContact
+            ? "JHS BELAGAVI · 15.8497° N, 74.4977° E"
+            : isEvents
+              ? "JHS BELAGAVI · ANNUAL CALENDAR & CELEBRATIONS"
+              : "JHS BELAGAVI · ATHLETICS & ARENAS"}
         </div>
       </div>
     </section>
@@ -4846,6 +5151,9 @@ function Home() {
             ]}
           />
         </section>
+
+        {/* BOOK ANIMATION: 3D physical book experience on Home */}
+        <QuoteBook />
 
         <CTA />
       </main>
@@ -5784,6 +6092,12 @@ const pageData = {
         text: "A celebration of childhood, creativity and student expression.",
         image: IMG.nanhekalakar,
       },
+      {
+        number: "07",
+        title: "Adieu Party",
+        text: "A heartfelt farewell celebration cherishing lifelong school memories and student journeys.",
+        image: IMG.adieuparty,
+      },
     ],
   },
 
@@ -6209,6 +6523,8 @@ function ContentPage({ data }) {
         <ScrollFrameHero variant="contact" />
       ) : pathname === "/gallery/photos-videos" ? (
         <ScrollFrameHero variant="sports" />
+      ) : pathname === "/news/events-calendar" ? (
+        <ScrollFrameHero variant="events" />
       ) : (
         <PageHero
           kicker={data.k}
@@ -6321,7 +6637,7 @@ function ContentPage({ data }) {
         )}
 
         {/* BOOK ANIMATION: 3D physical book experience on all subpages */}
-        <QuoteBook />
+        {archetype.showQuoteBook !== false && <QuoteBook />}
 
         {/* NON-PRIORITY SPECIAL CONTENT */}
         {!archetype.showSpecialFirst && (
@@ -6650,6 +6966,12 @@ function PossibilitySection({
 function AwardsSection() {
   const honors = [
     {
+      year: "2026",
+      title: "Board achievers",
+      text: "Setting benchmarks above 90% in AISSE Grade 10 results with outstanding academic performance.",
+      image: IMG.toppers2026,
+    },
+    {
       year: "2025",
       title: "Board achievers",
       text: "Celebrating the latest JHS toppers and the steady discipline behind their results.",
@@ -6675,7 +6997,7 @@ function AwardsSection() {
         kicker="AWARDS & HONORS"
         chip
         title="Excellence, year after year."
-        desc="JHS is recognised for achieving a 100% AISSE Grade 10 result for five consecutive years, alongside the achievements of its toppers."
+        desc="JHS is recognised for achieving a 100% AISSE Grade 10 result for consecutive years, alongside the achievements of its toppers."
       />
 
       {/* Flagship Landmark Milestone Showcase */}
@@ -6683,19 +7005,19 @@ function AwardsSection() {
         <div className="honors-feature-content">
           <div className="honors-badge-pill">
             <span className="honors-badge-dot" />
-            <span>LANDMARK RECORD • 5 CONSECUTIVE YEARS</span>
+            <span>LANDMARK RECORD • 100% AISSE PASS RATE</span>
           </div>
 
           <div className="honors-stat-wrap">
             <strong className="honors-stat-num">100%</strong>
             <div className="honors-stat-meta">
               <span className="honors-stat-label">AISSE GRADE 10 RESULT</span>
-              <span className="honors-stat-sub">Five Consecutive Years of Perfection</span>
+              <span className="honors-stat-sub">Consecutive Years of Perfection</span>
             </div>
           </div>
 
           <p className="honors-feature-text">
-            JHS is recognised for achieving a 100% AISSE Grade 10 result for five consecutive years, alongside the achievements of its toppers.
+            JHS is recognised for achieving a 100% AISSE Grade 10 result for consecutive years, alongside the achievements of its toppers.
           </p>
 
           <div className="honors-metrics-row">
@@ -6704,8 +7026,8 @@ function AwardsSection() {
               <span className="honors-metric-lbl">Pass Rate</span>
             </div>
             <div className="honors-metric-chip">
-              <span className="honors-metric-val">5 Yrs</span>
-              <span className="honors-metric-lbl">Clean Streak</span>
+              <span className="honors-metric-val">2026</span>
+              <span className="honors-metric-lbl">New Toppers</span>
             </div>
             <div className="honors-metric-chip">
               <span className="honors-metric-val">CBSE</span>
@@ -6731,7 +7053,11 @@ function AwardsSection() {
       {/* Modern Achievers Cards Grid */}
       <div className="honors-grid">
         {honors.map((honor) => (
-          <article className="honor-card" data-reveal key={honor.year}>
+          <article
+            className="honor-card"
+            data-reveal
+            key={honor.year}
+          >
             <div className="honor-card-media">
               <img src={honor.image} alt={honor.title} loading="eager" decoding="async" />
               <div className="honor-media-scrim" />
@@ -7702,33 +8028,34 @@ function CreativeGallery() {
 function EventsTimeline() {
   const events = [
     {
-      date: "2026-09-12",
-      title: "Annual Day",
-      text: "Celebration of talent, learning and achievement.",
-      image: IMG.annualday,
-    },
-    {
-      date: "2026-10-14",
+      date: "2026-10-22",
       title: "Sports Week",
-      text: "Fitness, teamwork and competitive spirit.",
+      text: "Fitness, teamwork and competitive spirit across athletic arenas.",
       image: IMG.swimming,
     },
     {
-      date: "2026-10-21",
+      date: "2026-10-22",
       title: "Jigyasa",
-      text: "Life skills and experiential learning.",
+      text: "Life skills, scientific inquiry and experiential learning.",
       image: IMG.jigyasa,
     },
     {
-      date: "2026-11-14",
-      title: "Children's Day",
-      text: "Celebrating creativity through Nanhe Kalakar.",
+      date: "2026-12-23",
+      title: "Nanhe Kalakaar",
+      text: "Celebrating young talent, artistic expression and boundless creativity.",
       image: IMG.nanhekalakar,
+    },
+    {
+      date: "2026-12-24",
+      title: "Adieu Party",
+      text: "A heartfelt farewell and celebratory gathering cherishing school memories.",
+      image: IMG.adieuparty,
     },
   ];
   const upcoming = events.filter(
     (event) => new Date(`${event.date}T23:59:59`) >= new Date(),
   );
+  const displayEvents = upcoming.length > 0 ? upcoming : events;
 
   return (
     <section className="events-section section dark">
@@ -7739,8 +8066,8 @@ function EventsTimeline() {
       />
 
       <div className="events-timeline">
-        {upcoming.map((event, i) => (
-          <article className="event-item" data-reveal key={event.title}>
+        {displayEvents.map((event, i) => (
+          <article className="event-item" data-reveal key={`${event.title}-${event.date}`}>
             <div className="event-date">
               {new Date(`${event.date}T12:00:00`).toLocaleDateString("en-IN", {
                 day: "2-digit",
@@ -8427,7 +8754,7 @@ function AdmissionModal() {
     classSelection: "",
     message: "",
   };
-  const [open, setOpen] = useState(false);
+  const [open, setOpen] = useState(true);
   const [form, setForm] = useState(initialForm);
   const [errors, setErrors] = useState({});
   const [status, setStatus] = useState("idle");
@@ -8613,6 +8940,224 @@ function AdmissionModal() {
   );
 }
 
+function ComparisonFloatingPill() {
+  const location = useLocation();
+  if (
+    location.pathname === "/comparison" ||
+    location.pathname === "/white-paint-comparison"
+  ) {
+    return null;
+  }
+  return (
+    <Link
+      to="/comparison"
+      className="wpc-floating-pill"
+      title="View White Paint Touch-Up Before & After Comparison"
+    >
+      <span className="wpc-dot" />
+      <span>🎨 White Paint Comparison</span>
+    </Link>
+  );
+}
+
+function WhitePaintComparisonPage() {
+  const [sliderPos, setSliderPos] = useState(50);
+  const [isDragging, setIsDragging] = useState(false);
+  const [mode, setMode] = useState("slider");
+  const containerRef = useRef(null);
+
+  const handleMove = useCallback((clientX) => {
+    if (!containerRef.current) return;
+    const rect = containerRef.current.getBoundingClientRect();
+    const x = clientX - rect.left;
+    const pct = Math.max(0, Math.min(100, (x / rect.width) * 100));
+    setSliderPos(pct);
+  }, []);
+
+  const onPointerDown = (e) => {
+    setIsDragging(true);
+    handleMove(e.clientX || e.touches?.[0]?.clientX);
+  };
+
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, []);
+
+  useEffect(() => {
+    const onPointerMove = (e) => {
+      if (!isDragging) return;
+      handleMove(e.clientX || e.touches?.[0]?.clientX);
+    };
+    const onPointerUp = () => setIsDragging(false);
+
+    window.addEventListener("pointermove", onPointerMove);
+    window.addEventListener("pointerup", onPointerUp);
+    window.addEventListener("touchmove", onPointerMove);
+    window.addEventListener("touchend", onPointerUp);
+
+    return () => {
+      window.removeEventListener("pointermove", onPointerMove);
+      window.removeEventListener("pointerup", onPointerUp);
+      window.removeEventListener("touchmove", onPointerMove);
+      window.removeEventListener("touchend", onPointerUp);
+    };
+  }, [isDragging, handleMove]);
+
+  return (
+    <div className="wpc-page-wrapper">
+      <div className="wpc-container">
+        <header className="wpc-header">
+          <div className="wpc-tag">✨ JHS Campus Enhancement</div>
+          <h1 className="wpc-title">Entrance Canopy: Clean White Paint Touch-Up</h1>
+          <p className="wpc-subtitle">
+            Interactive high-resolution before-and-after comparison of the main entrance portico canopy roof, showing the complete removal of dirt & debris and application of a smooth, uniform, professional white paint finish.
+          </p>
+        </header>
+
+        <div className="wpc-nav-bar">
+          <div className="wpc-mode-toggle">
+            <button
+              className={`wpc-mode-btn ${mode === "slider" ? "active" : ""}`}
+              onClick={() => setMode("slider")}
+            >
+              Interactive Slider
+            </button>
+            <button
+              className={`wpc-mode-btn ${mode === "board" ? "active" : ""}`}
+              onClick={() => setMode("board")}
+            >
+              Side-by-Side Board
+            </button>
+            <button
+              className={`wpc-mode-btn ${mode === "after" ? "active" : ""}`}
+              onClick={() => setMode("after")}
+            >
+              After (Clean Paint)
+            </button>
+            <button
+              className={`wpc-mode-btn ${mode === "before" ? "active" : ""}`}
+              onClick={() => setMode("before")}
+            >
+              Before (Debris)
+            </button>
+          </div>
+
+          <Link to="/" className="wpc-home-link">
+            ← Back to Home
+          </Link>
+        </div>
+
+        <div className="wpc-stage">
+          {mode === "slider" && (
+            <div
+              ref={containerRef}
+              className="wpc-slider-box"
+              onPointerDown={onPointerDown}
+            >
+              {/* After Image (Background layer) */}
+              <img
+                src="/images/jhs_canopy_after.png"
+                alt="After: Clean White Paint Finish"
+                className="wpc-img-layer"
+                draggable={false}
+              />
+              <span className="wpc-badge-after">AFTER: Clean White Paint</span>
+
+              {/* Before Image (Clipped layer) */}
+              <div
+                className="wpc-before-layer"
+                style={{ width: `${sliderPos}%` }}
+              >
+                <img
+                  src="/images/jhs_canopy_before.png"
+                  alt="Before: Dirty Debris"
+                  className="wpc-img-layer"
+                  style={{
+                    width: containerRef.current
+                      ? `${containerRef.current.clientWidth}px`
+                      : "100%",
+                    maxWidth: "none",
+                  }}
+                  draggable={false}
+                />
+                <span className="wpc-badge-before">BEFORE: Dirt Stains</span>
+              </div>
+
+              {/* Draggable Divider Handle */}
+              <div
+                className="wpc-divider-line"
+                style={{ left: `${sliderPos}%` }}
+              >
+                <div className="wpc-handle">
+                  <span style={{ fontSize: "16px", fontWeight: "bold" }}>↔</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {mode === "board" && (
+            <img
+              src="/images/jhs_canopy_comparison_board.png"
+              alt="High-Resolution Comparison Board"
+              className="wpc-board-img"
+            />
+          )}
+
+          {mode === "after" && (
+            <img
+              src="/images/jhs_canopy_after.png"
+              alt="After: Complete Clean White Paint Finish"
+              className="wpc-board-img"
+            />
+          )}
+
+          {mode === "before" && (
+            <img
+              src="/images/jhs_canopy_before.png"
+              alt="Before: Original Dirty Surface"
+              className="wpc-board-img"
+            />
+          )}
+        </div>
+
+        <div className="wpc-features-grid">
+          <div className="wpc-feature-card">
+            <div className="wpc-card-icon">🧼</div>
+            <h3 className="wpc-card-title">100% Debris & Dirt Removal</h3>
+            <p className="wpc-card-text">
+              All dark gravel piles, mud stains, construction rubble, and discoloration have been completely eliminated from the portico roof.
+            </p>
+          </div>
+
+          <div className="wpc-feature-card">
+            <div className="wpc-card-icon">🎨</div>
+            <h3 className="wpc-card-title">Uniform White Paint Coat</h3>
+            <p className="wpc-card-text">
+              Smooth, continuous architectural brilliant white finish with subtle matte surface micro-texture matching the existing school building.
+            </p>
+          </div>
+
+          <div className="wpc-feature-card">
+            <div className="wpc-card-icon">🏛️</div>
+            <h3 className="wpc-card-title">100% Structure Preserved</h3>
+            <p className="wpc-card-text">
+              Crimson horizontal bands, white wall cladding, window grilles, glass reflections, and camera perspective remain completely untouched.
+            </p>
+          </div>
+
+          <div className="wpc-feature-card">
+            <div className="wpc-card-icon">🏷️</div>
+            <h3 className="wpc-card-title">Official Bilingual Signage</h3>
+            <p className="wpc-card-text">
+              The front fascia panel proudly retains the sharp, crisp crimson red lettering: <strong>JAIN HERITAGE SCHOOL (ಜೈನ್ ಹೆರಿಟೇಜ್ ಸ್ಕೂಲ್)</strong>.
+            </p>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function App() {
   const location = useLocation();
   return (
@@ -8626,6 +9171,11 @@ function App() {
         <Routes>
           <Route path="/" element={<Home />} />
           <Route path="/blogs/:slug" element={<BlogDetail />} />
+          <Route path="/comparison" element={<WhitePaintComparisonPage />} />
+          <Route
+            path="/white-paint-comparison"
+            element={<WhitePaintComparisonPage />}
+          />
 
           {Object.entries(pageData).map(([path, data]) => (
             <Route
@@ -8757,6 +9307,28 @@ const ANIMATION_CONFIG = {
 
 const getBookContent = (pathname) => {
   const contentMap = {
+    "/": {
+      page1: {
+        words: ["WHERE", "LEARNING", "MEETS", "POSSIBILITY."],
+        italicWords: [1, 3],
+        backText: "ROOTED IN VALUES, REACHING FOR THE WORLD.",
+      },
+      page2: {
+        words: [
+          "EVERY",
+          "CHILD",
+          "CARRIES",
+          "A",
+          "SPARK.",
+          "WE",
+          "HELP",
+          "IT",
+          "SHINE.",
+        ],
+        italicWords: [2, 5, 8],
+        backText: "CURIOSITY TODAY, CONFIDENCE TOMORROW.",
+      },
+    },
     "/about/chairman-message": {
       page1: {
         words: ["EDUCATION", "WITH", "PURPOSE."],
@@ -9029,380 +9601,206 @@ const getBookContent = (pathname) => {
   );
 };
 
+const BookPage = React.forwardRef(({ className = "", children }, ref) => (
+  <div ref={ref} data-density="soft" className={`qb-stf-page ${className}`}>
+    {children}
+  </div>
+));
+
+function renderQuotePageToDataUrl({
+  kind,
+  words = [],
+  italicWords = [],
+  backText = "",
+  pageNum = "",
+}) {
+  if (typeof document === "undefined") return "";
+  const w = 840;
+  const h = 1120;
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return "";
+
+  if (kind === "cover-front" || kind === "cover-back" || kind === "endpaper") {
+    const grad = ctx.createLinearGradient(0, 0, w * 0.8, h);
+    grad.addColorStop(0, "#1d3328");
+    grad.addColorStop(0.6, "#14261d");
+    grad.addColorStop(1, "#0f1f17");
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, w, h);
+
+    ctx.strokeStyle = "rgba(214, 184, 90, 0.4)";
+    ctx.lineWidth = 3;
+    ctx.strokeRect(2, 2, w - 4, h - 4);
+
+    ctx.textAlign = "center";
+    if (kind === "cover-front") {
+      ctx.fillStyle = "rgba(241, 228, 195, 0.78)";
+      ctx.font = "600 18px Arial, sans-serif";
+      ctx.fillText("BEST CBSE SCHOOL BELAGAVI", w / 2, h * 0.34);
+
+      ctx.fillStyle = "#f1e4c3";
+      ctx.font = "400 76px Georgia, serif";
+      ctx.fillText("JAIN HERITAGE", w / 2, h * 0.45);
+
+      ctx.fillStyle = "#d5bd72";
+      ctx.font = "italic 400 72px Georgia, serif";
+      ctx.fillText("SCHOOL", w / 2, h * 0.53);
+
+      ctx.fillStyle = "#f1e4c3";
+      ctx.font = "700 22px Arial, sans-serif";
+      ctx.fillText("BELAGAVI", w / 2, h * 0.59);
+
+      ctx.fillStyle = "rgba(210, 174, 93, 0.7)";
+      ctx.fillRect(w / 2 - 50, h * 0.64, 100, 2);
+
+      ctx.fillStyle = "rgba(241, 228, 195, 0.65)";
+      ctx.font = "600 16px Arial, sans-serif";
+      ctx.fillText("EST. 2011", w / 2, h * 0.69);
+    } else if (kind === "endpaper") {
+      ctx.fillStyle = "rgba(241, 228, 195, 0.75)";
+      ctx.font = "600 18px Arial, sans-serif";
+      ctx.fillText("JAIN HERITAGE SCHOOL", w / 2, h * 0.44);
+
+      ctx.fillStyle = "rgba(210, 174, 93, 0.65)";
+      ctx.fillRect(w / 2 - 45, h * 0.48, 90, 2);
+
+      ctx.fillStyle = "rgba(241, 228, 195, 0.9)";
+      ctx.font = "italic 400 32px Georgia, serif";
+      ctx.fillText("Rooted in Values · Reaching for the World", w / 2, h * 0.54);
+    } else {
+      ctx.fillStyle = "rgba(241, 228, 195, 0.78)";
+      ctx.font = "600 20px Arial, sans-serif";
+      ctx.fillText("JAIN HERITAGE SCHOOL", w / 2, h * 0.47);
+
+      ctx.fillStyle = "rgba(210, 174, 93, 0.7)";
+      ctx.fillRect(w / 2 - 50, h * 0.51, 100, 2);
+
+      ctx.fillStyle = "rgba(241, 228, 195, 0.65)";
+      ctx.font = "600 16px Arial, sans-serif";
+      ctx.fillText("BELAGAVI · EST. 2011", w / 2, h * 0.56);
+    }
+
+    if (pageNum) {
+      ctx.fillStyle = "rgba(241, 228, 195, 0.55)";
+      ctx.font = "500 18px Arial, sans-serif";
+      ctx.textAlign = "left";
+      ctx.fillText(pageNum, 48, h - 42);
+    }
+    return canvas.toDataURL("image/png");
+  }
+
+  const isLeft = kind === "paper-left";
+  ctx.fillStyle = isLeft ? "#f0e8d0" : "#f5eedb";
+  ctx.fillRect(0, 0, w, h);
+
+  const spineGrad = isLeft
+    ? ctx.createLinearGradient(w * 0.82, 0, w, 0)
+    : ctx.createLinearGradient(0, 0, w * 0.18, 0);
+  if (isLeft) {
+    spineGrad.addColorStop(0, "transparent");
+    spineGrad.addColorStop(1, "rgba(79, 57, 32, 0.18)");
+  } else {
+    spineGrad.addColorStop(0, "rgba(79, 57, 32, 0.16)");
+    spineGrad.addColorStop(1, "transparent");
+  }
+  ctx.fillStyle = spineGrad;
+  ctx.fillRect(0, 0, w, h);
+
+  ctx.textAlign = "center";
+  if (isLeft && backText) {
+    ctx.fillStyle = "#24372c";
+    ctx.font = "italic 400 38px Georgia, serif";
+    const tokens = backText.split(" ");
+    const lines = [];
+    let current = "";
+    for (const token of tokens) {
+      const test = current ? `${current} ${token}` : token;
+      if (ctx.measureText(test).width > w * 0.72) {
+        lines.push(current);
+        current = token;
+      } else {
+        current = test;
+      }
+    }
+    if (current) lines.push(current);
+    const lineHeight = 56;
+    const startY = h / 2 - ((lines.length - 1) * lineHeight) / 2;
+    lines.forEach((line, i) => ctx.fillText(line, w / 2, startY + i * lineHeight));
+  } else if (words.length) {
+    const lineHeight = 76;
+    const startY = h / 2 - ((words.length - 1) * lineHeight) / 2;
+    words.forEach((word, idx) => {
+      const isItalic = italicWords.includes(idx);
+      ctx.fillStyle = isItalic ? "#3b4c40" : "#24372c";
+      ctx.font = `${isItalic ? "italic " : ""}400 56px Georgia, serif`;
+      ctx.fillText(word, w / 2, startY + idx * lineHeight);
+    });
+  }
+
+  if (pageNum) {
+    ctx.fillStyle = "rgba(36, 55, 44, 0.5)";
+    ctx.font = "500 18px Arial, sans-serif";
+    ctx.textAlign = isLeft ? "left" : "right";
+    ctx.fillText(pageNum, isLeft ? 48 : w - 48, h - 42);
+  }
+
+  return canvas.toDataURL("image/png");
+}
+
 function QuoteBook() {
   const sectionRef = useRef(null);
   const bookRef = useRef(null);
-  const coverRef = useRef(null);
-  const page1Ref = useRef(null);
-  const page2Ref = useRef(null);
-  const backCoverRef = useRef(null);
-  const text1Ref = useRef(null);
-  const text2Ref = useRef(null);
+  const desiredPageRef = useRef(0);
+  const userInteractingRef = useRef(false);
   const location = useLocation();
 
-  // Get dynamic content based on current route
   const bookContent = getBookContent(location.pathname);
   const page1Content = bookContent.page1;
   const page2Content = bookContent.page2;
 
-  const initializeElements = useCallback(() => {
-    const book = bookRef.current;
-    const cover = coverRef.current;
-    const page1 = page1Ref.current;
-    const page2 = page2Ref.current;
-    const backCover = backCoverRef.current;
-    const words1 = text1Ref.current?.querySelectorAll(".qb-word");
-    const words2 = text2Ref.current?.querySelectorAll(".qb-word");
+  useEffect(() => {
+    desiredPageRef.current = 0;
 
-    // ── RESTING POSE ──
-    // The book sits at a slight 3-D tilt so it never reads as a flat card.
-    // `perspective` also lives on .qb-book-container in CSS; setting
-    // transformPerspective here is what makes the ROTATION of each child
-    // (the cover, the sheets) render with real depth instead of shearing.
-    gsap.set(book, {
-      rotateX: 8,
-      rotateY: -10,
-      scale: 0.9,
-      xPercent: -25,
-      transformPerspective: 2400,
-      transformStyle: "preserve-3d",
-    });
-    gsap.set(".qb-ground-shadow", {
-      scaleX: 0.55,
-    });
+    const section = sectionRef.current;
+    if (!section) return undefined;
 
-    // ── SPINE is at the LEFT edge of every right-half panel ──
-    // All movable pieces use transformOrigin: "0% 50%" (= left edge of the
-    // element itself). Because every piece is position:absolute at right:0,
-    // that left edge is exactly the binding — so a rotateY reads as the
-    // sheet swinging on the spine, not spinning in place.
-    const spineOrigin = "0% 50%";
+    const stepTowardDesiredPage = () => {
+      if (userInteractingRef.current) return;
+      const pageFlip = bookRef.current?.pageFlip?.();
+      if (!pageFlip || pageFlip.getState() !== "read") return;
 
-    // zIndex ORDER (bottom → top):
-    //   back cover 5 · page2 11 · page1 12 · front cover 40
-    // The front cover starts on top so the book is CLOSED and we see the
-    // cover face. Pages each keep a stable zIndex for the whole timeline —
-    // we never flip zIndex mid-scrub (a `tl.set()` under scrub is not
-    // reliably honoured and was causing layers to jump/dissolve).
-    gsap.set(cover, {
-      rotateY: 0,
-      transformOrigin: spineOrigin,
-      transformStyle: "preserve-3d",
-      zIndex: 40,
-      z: 0,
-    });
-
-    gsap.set(page1, {
-      rotateY: 0,
-      transformOrigin: spineOrigin,
-      transformStyle: "preserve-3d",
-      zIndex: 30,
-      z: 0,
-    });
-
-    gsap.set(page2, {
-      rotateY: 0,
-      transformOrigin: spineOrigin,
-      transformStyle: "preserve-3d",
-      zIndex: 20,
-      z: 0,
-    });
-
-    // Back cover: bottom of the stack, never animated.
-    gsap.set(backCover, {
-      rotateY: 0,
-      transformOrigin: spineOrigin,
-      transformStyle: "preserve-3d",
-      zIndex: 5,
-    });
-
-    // Words hidden until their sheet is face-up and readable.
-    if (words1?.length) gsap.set(words1, { opacity: 0, y: 16 });
-    if (words2?.length) gsap.set(words2, { opacity: 0, y: 16 });
-  }, []);
-
-  useLayoutEffect(() => {
-    const ctx = gsap.context(() => {
-      initializeElements();
-
-      const {
-        scrollScrub, pageTurnAngle, coverTurnAngle,
-        textStagger, textDuration, pageTurnDuration, coverTurnDuration,
-        pageTurnEase, coverTurnEase,
-      } = ANIMATION_CONFIG;
-
-      const words1 = text1Ref.current?.querySelectorAll(".qb-word");
-      const words2 = text2Ref.current?.querySelectorAll(".qb-word");
-      const book = bookRef.current;
-      const cover = coverRef.current;
-      const page1 = page1Ref.current;
-      const page2 = page2Ref.current;
-
-      /* ── Master scroll-scrubbed timeline ──────────────────────────
-         The qb-section is 700 vh tall with a CSS sticky viewport, so
-         the ScrollTrigger simply maps the full section scroll distance
-         to the timeline.  scrub > 1 gives a natural lag that feels
-         like the paper has weight.
-      ─────────────────────────────────────────────────────────────── */
-      /* ═══════
-         BOOK SEQUENCE — open → turn → turn → direct close
-         ───────────────────────────────
-         Design rules this timeline follows (each one fixes a specific
-         defect in the previous version):
-
-         1. ONE PROPERTY, ONE TWEEN.
-            The old timeline ran three overlapping tweens on `cover`
-            (a z-lift, the rotateY, and a z-settle) that shared frames.
-            Under `scrub` those fight each other, so the recorded rotateY
-            OSCILLATED — the cover visibly flickered open/closed partway
-            through the section. Every property below is driven by exactly
-            one tween on a contiguous, non-overlapping time range.
-
-         2. NO `tl.set()` INSIDE A SCRUBBED TIMELINE.
-            z-index was changed with `tl.set(...)`. With scrub GSAP SEEKS
-            the playhead instead of replaying, so a zero-duration set is
-            not reliably applied and layers visibly jumped. Each layer now
-            gets ONE fixed z-index that is correct for the entire sequence:
-              back cover 5 · page2 20 · page1 30 · front cover 40.
-            A turning sheet needs no depth change: it swings left, and its
-            lower z-index naturally puts it BEHIND the still-flat sheet —
-            which is what a real book does.
-
-         3. COMPLEMENTARY PHASES, NOT A REVERSE.
-            settle (0→2) · open (2→4.4) ·
-            page1 (4.5→7.4) · page2 (7.5→10.4) · DIRECT CLOSE (10.5→12.7).
-            The close is its own phase, so the pages STAY turned and only
-            the cover sweeps shut over them — a direct close, not an undo.
-
-         4. Z-LIFT GIVES THE PAPER THICKNESS.
-            A sheet rotating on a hinge while perfectly flat in Z shears
-            unrealistically. Each turning layer lifts forward in Z, peaks
-            while edge-on (where its shadow is darkest), then settles as it
-            lands.
-
-         5. EVERYTHING IS ON ONE SCRUBBED TIMELINE.
-            Scrolling DOWN plays it forward; scrolling UP plays it in exact
-            reverse. Open and close are true mirrors of one another.
-         ══════ */
-
-      /* Shadows are driven through a CSS VARIABLE, not through GSAP's
-         `filter`. A `filter` (even an empty drop-shadow) on `.qb-front-cover`
-         or a `.qb-page` flattens that element into a single rendering group,
-         which DEFEATS `transform-style: preserve-3d` for its children. With
-         the 3-D context gone, `backface-visibility: hidden` stops working and
-         you see the mirrored FRONT cover text through the board instead of a
-         plain inside cover. Using a variable that the faces consume as a
-         `box-shadow` gives the same visual depth with no flattening. */
-      const SHADOW_OFF = 0;
-      const SHADOW_PEAK = 1;
-
-      const tl = gsap.timeline({
-        defaults: { ease: "none" },
-        scrollTrigger: {
-          trigger: sectionRef.current,
-          start: "top top",
-          end: "bottom bottom",
-          scrub: scrollScrub,
-          fastScrollEnd: true,
-          invalidateOnRefresh: true,
-          onLeave: () => sectionRef.current?.classList.add("qb-past"),
-          onEnterBack: () => sectionRef.current?.classList.remove("qb-past"),
-        },
-      });
-
-      /* PHASE 0 — SETTLE (t 0 → 2): the closed book eases from its entry
-         tilt into a more head-on pose; the scroll hint fades away. */
-      tl.to(
-        book,
-        { rotateX: 2, rotateY: -3, scale: 0.97, duration: 2, ease: "power2.out" },
-        0
-      );
-      tl.to(".qb-scroll-hint", { opacity: 0, y: -18, duration: 0.9 }, 0.2);
-
-      /* PHASE 1 — THE COVER OPENS (t 2 → 4.4): the board lifts toward the
-         reader, sweeps a full 180° on the spine, and settles. The dark inner
-         base fades up underneath as it uncovers the pages. */
-      const openStart = 2;
-      const openDur = coverTurnDuration; // 1.2
-      tl.to(
-        book,
-        { xPercent: 0, duration: openDur, ease: "power2.inOut" },
-        openStart
-      );
-      tl.to(
-        ".qb-ground-shadow",
-        { scaleX: 1, duration: openDur, ease: "power2.inOut" },
-        openStart
-      );
-
-      tl.to(
-        cover,
-        { rotateY: coverTurnAngle, duration: openDur, ease: coverTurnEase },
-        openStart
-      );
-      tl.to(cover, { z: 30, duration: openDur * 0.5, ease: "power2.out" }, openStart);
-      tl.to(
-        cover,
-        { z: 0, duration: openDur * 0.5, ease: "power2.in" },
-        openStart + openDur * 0.5
-      );
-      tl.fromTo(
-        cover,
-        { "--qb-shadow": SHADOW_OFF },
-        { "--qb-shadow": SHADOW_PEAK, duration: openDur * 0.5, ease: "power2.inOut" },
-        openStart
-      );
-      tl.to(
-        cover,
-        { "--qb-shadow": SHADOW_OFF, duration: openDur * 0.5, ease: "power2.inOut" },
-        openStart + openDur * 0.5
-      );
-
-      /* PHASE 2 — PAGE 1: words in, then the sheet turns.
-         The copy starts appearing AS THE COVER FINISHES (not a beat later),
-         so the reader never looks at an empty page: the cover lands at
-         t≈3.2 and the first line has already begun to rise. */
-      if (words1?.length) {
-        tl.to(
-          words1,
-          {
-            opacity: 1,
-            y: 0,
-            stagger: textStagger,
-            duration: textDuration,
-            ease: "power2.out",
-          },
-          3.3
-        );
+      const current = pageFlip.getCurrentPageIndex();
+      const target = desiredPageRef.current;
+      if (current < target) {
+        pageFlip.flipNext("bottom");
+      } else if (current > target) {
+        pageFlip.flipPrev("bottom");
       }
+    };
 
-      const p1TurnAt = 6.0;
-      tl.to(
-        page1,
-        { rotateY: pageTurnAngle, duration: pageTurnDuration, ease: pageTurnEase },
-        p1TurnAt
-      );
-      tl.to(page1, { z: 34, duration: pageTurnDuration * 0.5, ease: "power2.out" }, p1TurnAt);
-      tl.to(
-        page1,
-        { z: 0, duration: pageTurnDuration * 0.5, ease: "power2.in" },
-        p1TurnAt + pageTurnDuration * 0.5
-      );
-      tl.fromTo(
-        page1,
-        { "--qb-shadow": SHADOW_OFF },
-        { "--qb-shadow": SHADOW_PEAK, duration: pageTurnDuration * 0.5, ease: "power2.inOut" },
-        p1TurnAt
-      );
-      tl.to(
-        page1,
-        { "--qb-shadow": SHADOW_OFF, duration: pageTurnDuration * 0.5, ease: "power2.inOut" },
-        p1TurnAt + pageTurnDuration * 0.5
-      );
-      if (words1?.length) {
-        tl.to(
-          words1,
-          { opacity: 0, duration: 0.5, ease: "power1.in" },
-          p1TurnAt + pageTurnDuration * 0.25
-        );
-      }
+    const st = ScrollTrigger.create({
+      trigger: section,
+      start: "top top",
+      end: "bottom bottom",
+      onUpdate: (self) => {
+        const p = self.progress;
+        let targetPage = 0;
+        if (p >= 0.7) {
+          targetPage = 5;
+        } else if (p >= 0.42) {
+          targetPage = 3;
+        } else if (p >= 0.14) {
+          targetPage = 1;
+        }
 
-      /* PHASE 3 — PAGE 2: words in.
-         As page 1 finishes turning to the left, page 2 is revealed on the right
-         and its copy animates in. The reader comfortably reads quote 2.
-         Page 2 stays in place on the right (it does not flip into empty space). */
-      if (words2?.length) {
-        tl.to(
-          words2,
-          {
-            opacity: 1,
-            y: 0,
-            stagger: textStagger,
-            duration: textDuration,
-            ease: "power2.out",
-          },
-          7.2
-        );
-      }
-
-      /* PHASE 4 — CLOSING THE BOOK (t 9.8 → 12.2):
-         1. Words on page 2 fade out.
-         2. Page 1 turns back from -180° to 0° (tucking back inside over page 2).
-         3. Front cover sweeps shut from -180° to 0° over page 1.
-         4. Dark base fades out and closed book returns to resting tilt.
-         When closed, ALL pages (page1, page2, cover) are at rotateY: 0° —
-         ZERO extra pages or sheets visible beside the book! */
-      const closeStart = 9.8;
-      const closeDur = coverTurnDuration;
-
-      if (words2?.length) {
-        tl.to(
-          words2,
-          { opacity: 0, duration: 0.4, ease: "power1.in" },
-          closeStart
-        );
-      }
-
-      // Page 1 folds back from -180° to 0°
-      tl.to(
-        page1,
-        { rotateY: 0, duration: pageTurnDuration, ease: pageTurnEase },
-        closeStart + 0.15
-      );
-      tl.to(page1, { z: 30, duration: pageTurnDuration * 0.5, ease: "power2.out" }, closeStart + 0.15);
-      tl.to(
-        page1,
-        { z: 0, duration: pageTurnDuration * 0.5, ease: "power2.in" },
-        closeStart + 0.15 + pageTurnDuration * 0.5
-      );
-      tl.fromTo(
-        page1,
-        { "--qb-shadow": SHADOW_OFF },
-        { "--qb-shadow": SHADOW_PEAK, duration: pageTurnDuration * 0.5, ease: "power2.inOut" },
-        closeStart + 0.15
-      );
-      tl.to(
-        page1,
-        { "--qb-shadow": SHADOW_OFF, duration: pageTurnDuration * 0.5, ease: "power2.inOut" },
-        closeStart + 0.15 + pageTurnDuration * 0.5
-      );
-
-      // Front cover closes from -180° to 0° over page 1
-      tl.to(
-        cover,
-        { rotateY: 0, duration: closeDur, ease: coverTurnEase },
-        closeStart + 0.3
-      );
-      tl.to(cover, { z: 34, duration: closeDur * 0.5, ease: "power2.out" }, closeStart + 0.3);
-      tl.to(
-        cover,
-        { z: 0, duration: closeDur * 0.5, ease: "power2.in" },
-        closeStart + 0.3 + closeDur * 0.5
-      );
-      tl.fromTo(
-        cover,
-        { "--qb-shadow": SHADOW_OFF },
-        { "--qb-shadow": SHADOW_PEAK, duration: closeDur * 0.5, ease: "power2.inOut" },
-        closeStart + 0.3
-      );
-      tl.to(
-        cover,
-        { "--qb-shadow": SHADOW_OFF, duration: closeDur * 0.5, ease: "power2.inOut" },
-        closeStart + 0.3 + closeDur * 0.5
-      );
-
-      tl.to(
-        book,
-        { xPercent: -25, rotateX: 8, rotateY: -10, scale: 0.9, duration: 1.2, ease: "power2.inOut" },
-        closeStart + 0.3 + closeDur * 0.5
-      );
-      tl.to(
-        ".qb-ground-shadow",
-        { scaleX: 0.55, duration: 1.2, ease: "power2.inOut" },
-        closeStart + 0.3 + closeDur * 0.5
-      );
-
-      /* Total timeline ≈ 12.2 units mapped across the 700vh section */
+        if (desiredPageRef.current !== targetPage) {
+          desiredPageRef.current = targetPage;
+          stepTowardDesiredPage();
+        }
+      },
     });
 
     const onLoadRefresh = () => requestScrollRefresh();
@@ -9413,15 +9811,15 @@ function QuoteBook() {
     return () => {
       window.removeEventListener("load", onLoadRefresh);
       document.removeEventListener("qb-loader-done", onLoaderDoneRefresh);
-      ctx.revert();
+      st.kill();
     };
-  }, [initializeElements, location.pathname]);
+  }, [location.pathname]);
 
   const renderWords = (words, italicWords) =>
     words.map((word, index) => (
       <span
         key={`${word}-${index}`}
-        className={`qb-word${italicWords.includes(index) ? " qb-word-italic" : ""}`}
+        className={`qb-word qb-stf-word${italicWords.includes(index) ? " qb-word-italic" : ""}`}
       >
         {word}
       </span>
@@ -9429,67 +9827,112 @@ function QuoteBook() {
 
   return (
     <section ref={sectionRef} className="qb-section">
-      <div className="qb-sticky">
+      <div className="qb-rpf-stage">
         <p className="qb-kicker-top">QUOTE</p>
 
-        <div className="qb-book-container">
-          {/* Ground shadow: a soft ellipse UNDER the book that grounds it in
-              space. It is a sibling of the book (not a child) so it is not
-              affected by the book's 3-D rotation — it stays flat on the
-              "table" and only breathes with the book's scale. */}
-          <div className="qb-ground-shadow" aria-hidden="true" />
+        <div
+          className={`qb-rpf-wrapper${""}${""}
+            }`}
+        >
+          <HTMLFlipBook
+            key={location.pathname}
+            ref={bookRef}
+            width={460}
+            height={440}
+            size="stretch"
+            minWidth={150}
+            maxWidth={560}
+            minHeight={180}
+            maxHeight={520}
+            showCover={true}
+            drawShadow={true}
+            maxShadowOpacity={0.5}
+            flippingTime={800}
+            usePortrait={false}
+            mobileScrollSupport={true}
+            onChangeState={(e) => {
+              const state = e?.data;
+              userInteractingRef.current =
+                state === "user_fold" || state === "fold_corner";
+              if (state === "read") {
+                const pageFlip = bookRef.current?.pageFlip?.();
+                if (!pageFlip || userInteractingRef.current) return;
+                const current = pageFlip.getCurrentPageIndex();
+                const target = desiredPageRef.current;
+                if (current < target) {
+                  pageFlip.flipNext("bottom");
+                } else if (current > target) {
+                  pageFlip.flipPrev("bottom");
+                }
+              }
+            }}
+            className="qb-rpf-book"
+          >
+            {/* Page 0: Transparent Spacer so Front Cover sits on the right with soft curl */}
 
-          <div ref={bookRef} className="qb-book">
-            <div ref={page1Ref} className="qb-page qb-page-1">
-              <div className="qb-page-face qb-page-front">
-                <div ref={text1Ref} className="qb-page-content">
-                  {renderWords(page1Content.words, page1Content.italicWords)}
-                </div>
-                <span className="qb-page-number">02</span>
-              </div>
-              {/* Clean back face keeps the sheet solid as it turns past 90° */}
-              <div className="qb-page-face qb-page-back" />
-            </div>
 
-            <div ref={page2Ref} className="qb-page qb-page-2">
-              <div className="qb-page-face qb-page-front">
-                <div ref={text2Ref} className="qb-page-content">
-                  {renderWords(page2Content.words, page2Content.italicWords)}
-                </div>
-                <span className="qb-page-number">03</span>
-              </div>
-              <div className="qb-page-face qb-page-back" />
-            </div>
-
-            {/* Back cover - bottom of the stack, hidden while closed */}
-            <div ref={backCoverRef} className="qb-cover qb-back-cover">
-              <div className="qb-cover-face qb-cover-front" />
-              <div className="qb-cover-face qb-cover-back" />
-            </div>
-
-            <div ref={coverRef} className="qb-cover qb-front-cover">
-              <div className="qb-cover-face qb-cover-front">
+            {/* Page 1: Front Cover */}
+            <BookPage className="qb-stf-cover qb-stf-cover-front">
+              <div className="qb-stf-cover-inner">
                 <p className="qb-cover-kicker">BEST CBSE SCHOOL BELAGAVI</p>
                 <h3 className="qb-cover-title">
                   <span className="qb-cover-line">JAIN HERITAGE</span>
-                  <span className="qb-cover-line qb-cover-subtitle">
-                    SCHOOL
-                  </span>
-                  <span className="qb-cover-line qb-cover-location">
-                    BELAGAVI
-                  </span>
+                  <span className="qb-cover-line qb-cover-subtitle">SCHOOL</span>
+                  <span className="qb-cover-line qb-cover-location">BELAGAVI</span>
                 </h3>
                 <span className="qb-cover-rule" />
                 <small className="qb-cover-year">EST. 2011</small>
               </div>
-              <div className="qb-cover-face qb-cover-back" />
-            </div>
-          </div>
-        </div>
+            </BookPage>
 
-        <div className="qb-scroll-hint">
-          <span className="qb-scroll-line" />
-          SCROLL TO OPEN THE BOOK
+            {/* Page 2: Inside Front Cover */}
+            <BookPage className="qb-stf-endpaper">
+              <div className="qb-stf-endpaper-inner">
+                <span className="qb-stf-endpaper-kicker">JAIN HERITAGE SCHOOL</span>
+                <span className="qb-stf-endpaper-rule" />
+                <p className="qb-stf-endpaper-motto">
+                  Rooted in Values · Reaching for the World
+                </p>
+                <span className="qb-page-number qb-page-number-left">01</span>
+              </div>
+            </BookPage>
+
+            {/* Page 3: Quote Page 1 Front */}
+            <BookPage className="qb-stf-paper qb-stf-paper-right">
+              <div className="qb-page-content qb-stf-content">
+                {renderWords(page1Content.words, page1Content.italicWords)}
+              </div>
+              <span className="qb-page-number">02</span>
+            </BookPage>
+
+            {/* Page 4: Quote Page 1 Back */}
+            <BookPage className="qb-stf-paper qb-stf-paper-left">
+              <div className="qb-page-back-content qb-stf-back-content">
+                <p>{page1Content.backText}</p>
+              </div>
+              <span className="qb-page-number qb-page-number-left">03</span>
+            </BookPage>
+
+            {/* Page 5: Quote Page 2 Front */}
+            <BookPage className="qb-stf-paper qb-stf-paper-right">
+              <div className="qb-page-content qb-stf-content">
+                {renderWords(page2Content.words, page2Content.italicWords)}
+              </div>
+              <span className="qb-page-number">04</span>
+            </BookPage>
+
+            {/* Page 6: Back Cover */}
+            <BookPage className="qb-stf-cover qb-stf-cover-back">
+              <div className="qb-stf-cover-inner qb-stf-back-cover-inner">
+                <p className="qb-cover-kicker">JAIN HERITAGE SCHOOL</p>
+                <span className="qb-cover-rule" />
+                <small className="qb-cover-year">BELAGAVI · EST. 2011</small>
+              </div>
+            </BookPage>
+
+            {/* Page 7: Transparent Spacer */}
+
+          </HTMLFlipBook>
         </div>
       </div>
     </section>

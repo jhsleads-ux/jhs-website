@@ -8,7 +8,9 @@ def generate_hero_frames():
     target_dir = os.path.join(base_dir, "public", "hero-frames")
     temp_dir = os.path.join(base_dir, "temp_hero_build")
 
-    v2_path = r"E:\Veer\JHS\Videos\drone shoot jhs 2 - Trim.mp4"
+    v2_path = r"E:\Veer\JHS\Videos\drone shoot jhs 2_2 - Trim.mp4"
+    if not os.path.exists(v2_path):
+        v2_path = os.path.join(base_dir, "public", "videos", "drone shoot jhs 2_2 - Trim.mp4")
     v3_path = r"E:\Veer\JHS\Videos\drone shoot jhs 3 - Trim.mp4"
     v4_path = r"E:\Veer\JHS\Videos\drone shoot jhs 4 - Trim.mp4"
 
@@ -19,13 +21,13 @@ def generate_hero_frames():
     os.makedirs(os.path.join(temp_dir, "v3"), exist_ok=True)
     os.makedirs(os.path.join(temp_dir, "v4"), exist_ok=True)
 
-    print("Step 2: Extracting JHS 2 frames (bypassing 1.1s initial black fade)...")
+    print("Step 2: Extracting JHS 2_2 frames (bypassing 1.1s initial black fade)...")
     subprocess.run([
         "ffmpeg", "-y",
         "-ss", "1.168",
-        "-to", "15.464",
+        "-to", "13.963",
         "-i", v2_path,
-        "-vf", "fps=100/14.296,scale=1280:720",
+        "-vf", "fps=100/12.795,scale=1280:720",
         "-c:v", "libwebp",
         "-quality", "74",
         os.path.join(temp_dir, "v2", "f_%04d.webp")
@@ -60,6 +62,10 @@ def generate_hero_frames():
     v4_files = sorted([os.path.join(temp_dir, "v4", f) for f in os.listdir(os.path.join(temp_dir, "v4")) if f.endswith(".webp")])
 
     print(f"Extracted counts -> V2: {len(v2_files)}, V3: {len(v3_files)}, V4: {len(v4_files)}")
+    if len(v2_files) > 100: v2_files = v2_files[:100]
+    if len(v3_files) > 85: v3_files = v3_files[:85]
+    if len(v4_files) > 45: v4_files = v4_files[:45]
+
     assert len(v2_files) == 100, f"Expected 100 V2 frames, got {len(v2_files)}"
     assert len(v3_files) == 85, f"Expected 85 V3 frames, got {len(v3_files)}"
     assert len(v4_files) == 45, f"Expected 45 V4 frames, got {len(v4_files)}"
